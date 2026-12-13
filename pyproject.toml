@@ -1,7 +1,7 @@
 [project]
 name = "spotmcp"
 version = "0.1.0"
-description = "OAuth-protected, rate-limited, read-only MCP server for executing saved queries on an internal REST API"
+description = "OAuth-protected, rate-limited MCP server for BottlePOS and saved queries on an internal REST API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -12,6 +12,8 @@ dependencies = [
     "pydantic-settings>=2.6,<3",
     "starlette>=0.46,<2",
     "uvicorn>=0.34,<1",
+    # Time-zone database for ZoneInfo (slim container images have none).
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

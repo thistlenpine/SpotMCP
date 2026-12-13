@@ -1,7 +1,7 @@
 # SpotMCP
 
-An MCP server that lets agents run **saved queries** and other **read-only** actions on an internal REST
-API. It is secured with OAuth 2.0 (M2M JWTs from your IdP), rate-limited per OAuth client, and
+An MCP server that gives agents Spot Spirits' **BottlePOS** data and actions (inventory, sales, discounts,
+stock counts, prices) and, optionally, **saved queries** on an internal REST API. It is secured with OAuth 2.0 (M2M JWTs from your IdP), rate-limited per OAuth client, and
 enforces a timeout on every saved-query call.
 
 ```
@@ -14,7 +14,34 @@ MCP client ──HTTPS + Bearer JWT──▶ SpotMCP (Streamable HTTP, /mcp)
                            Internal saved-query REST API (GET list/describe/health, run by ID)
 ```
 
-## MCP tools
+## BottlePOS tools
+
+Registered when `SPOTMCP_BOTTLEPOS_URL` is set. BottlePOS has no public API, so SpotMCP makes the same
+calls the admin site at `/admin` makes (captured from spotspirits.bottlepos.com, December 2026). Every call
+is `POST /api/<action>` with a form-encoded `data=<json>` body; the server ignores JSON bodies.
+
+| Tool | Kind | BottlePOS call | Description |
+| --- | --- | --- | --- |
+| `search_inventory` | read | `items/search` | Items by name, code, category, supplier, vendor, and ranges of price, cost, margin % and quantity on hand. At least one filter. |
+| `get_item(code, item_id?)` | read | `items/search` | One item by SKU/UPC, with stock per stock code. |
+| `get_sales_report(start_date, end_date)` | read | `stats/itemselling` | Item Sales report totalled per item over whole store-local days (max 92). Columns match the `bottlepos-sales-report` skill's aggregated CSV. |
+| `list_discounts` | read | `stock/promotions/get` | Promotions (the store's discounts) with tiers, dates and what they apply to. |
+| `create_discount` | write | `stock/promotions/set` | Percent-off or multibuy (N for $X) promotion on item and/or category IDs. Refuses duplicate names. |
+| `delete_discount(discount_id)` | write | `stock/promotions/delete` | Permanently deletes a promotion; verifies it is gone. |
+| `set_inventory_count(code, quantity)` | write | `stock/set` | Sets on-hand quantity (Inventory > Edit Stock). |
+| `set_unit_price(code, price)` | write | `items/edit` | Sets retail price; recomputes margin and markup from cost as BottlePOS stores them. |
+
+Write tools change live store data at once and return before/after values with `verified`. Set
+`SPOTMCP_BOTTLEPOS_WRITE_TOOLS=false` to register only the read tools. SpotMCP signs in once with
+`SPOTMCP_BOTTLEPOS_USERNAME`/`PASSWORD` (sent as BottlePOS expects, SHA-256 hashed), keeps the cookie session,
+and signs in again once if the session expires. Every call is audited like the saved-query tools.
+
+`stock/set` can answer OK with the message "Could not create stock history record"; the tool reports it as
+`warning` and checks the new level by reading the item back.
+
+## Saved-query tools
+
+Registered when `SPOTMCP_UPSTREAM_BASE_URL` is set.
 
 | Tool | Description |
 | --- | --- |
@@ -29,7 +56,10 @@ traverse to other upstream paths. Redirects are not followed.
 
 ## Security model
 
-**What "read-only" means here.** The tools carry `readOnlyHint=true`, but that is an advisory annotation
+**What "read-only" means here.** This section is about the saved-query tools. The BottlePOS write tools are
+not read-only: any client with a valid token can call them, so restrict who can connect with
+`SPOTMCP_OAUTH_REQUIRED_SCOPES` or switch them off with `SPOTMCP_BOTTLEPOS_WRITE_TOOLS=false`. The
+saved-query tools carry `readOnlyHint=true`, but that is an advisory annotation
 for MCP clients, **not a safety control**. SpotMCP cannot know whether a saved query only reads: running one
 is a `POST .../execute` made with SpotMCP's own upstream credential, and the upstream never sees the
 caller's identity. Read-only behaviour is enforced by:
@@ -131,8 +161,11 @@ All settings are environment variables prefixed `SPOTMCP_` (a `.env` file is als
 | `SPOTMCP_RESOURCE_URL` | `https://spotmcp.example.com/mcp` |
 | `SPOTMCP_OAUTH_ISSUER` | `https://idp.example.com/oauth2/default` |
 | `SPOTMCP_OAUTH_AUDIENCE` | `api://spotmcp` |
-| `SPOTMCP_UPSTREAM_BASE_URL` | `https://internal.example.com/api` |
-| `SPOTMCP_ALLOWED_QUERY_IDS` | `sales-by-region,inventory-summary` (or `SPOTMCP_ALLOW_ANY_QUERY=true`) |
+| `SPOTMCP_BOTTLEPOS_URL`, `_USERNAME`, `_PASSWORD` | `https://spotspirits.bottlepos.com` (BottlePOS tools) |
+| `SPOTMCP_UPSTREAM_BASE_URL` | `https://internal.example.com/api` (saved-query tools) |
+| `SPOTMCP_ALLOWED_QUERY_IDS` | `sales-by-region,inventory-summary` (or `SPOTMCP_ALLOW_ANY_QUERY=true`), with the saved-query backend |
+
+At least one backend (BottlePOS or saved queries) must be configured.
 
 Limits (all optional):
 
