@@ -78,8 +78,22 @@ class Settings(BaseSettings):
     rate_limit_overrides: Annotated[dict[str, float], NoDecode] = Field(default_factory=dict)
     rate_limit_max_clients: int = Field(default=10_000, ge=1)
 
-    # --- Upstream internal REST API -----------------------------------------
-    upstream_base_url: AnyHttpUrl
+    # --- BottlePOS admin API (optional backend) ------------------------------
+    # e.g. https://spotspirits.bottlepos.com. When set, the BottlePOS tools are registered.
+    bottlepos_url: AnyHttpUrl | None = None
+    bottlepos_username: str | None = None
+    bottlepos_password: SecretStr | None = None
+    # Stock location the Inventory screen edits ("Inventory" is location 1).
+    bottlepos_location_id: str = "1"
+    # Store time zone: sales report days are whole local days.
+    bottlepos_timezone: str = "America/Chicago"
+    bottlepos_timeout_seconds: float = Field(default=30, gt=0)
+    bottlepos_report_timeout_seconds: float = Field(default=120, gt=0)
+    # Register the tools that change BottlePOS (discounts, stock counts, prices).
+    bottlepos_write_tools: bool = True
+
+    # --- Upstream internal saved-query REST API (optional backend) ----------
+    upstream_base_url: AnyHttpUrl | None = None
     upstream_list_path: str = "/saved-queries"
     upstream_get_path: str = "/saved-queries/{query_id}"
     upstream_run_path: str = "/saved-queries/{query_id}/execute"
@@ -202,7 +216,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        if not self.allowed_query_ids and not self.allow_any_query:
+        if not self.upstream_base_url and not self.bottlepos_url:
+            raise ValueError(
+                "configure at least one backend: SPOTMCP_UPSTREAM_BASE_URL or SPOTMCP_BOTTLEPOS_URL"
+            )
+        if self.bottlepos_url and not (self.bottlepos_username and self.bottlepos_password):
+            raise ValueError(
+                "SPOTMCP_BOTTLEPOS_USERNAME and SPOTMCP_BOTTLEPOS_PASSWORD are required "
+                "with SPOTMCP_BOTTLEPOS_URL"
+            )
+        if self.upstream_base_url and not self.allowed_query_ids and not self.allow_any_query:
             raise ValueError(
                 "SPOTMCP_ALLOWED_QUERY_IDS is required (list the read-only saved queries callers may run); "
                 "set SPOTMCP_ALLOW_ANY_QUERY=true to deliberately expose every upstream query"
@@ -212,7 +235,8 @@ class Settings(BaseSettings):
                 "resource_url": str(self.resource_url),
                 "oauth_issuer": self.oauth_issuer,
                 "oauth_jwks_url": str(self.oauth_jwks_url) if self.oauth_jwks_url else None,
-                "upstream_base_url": str(self.upstream_base_url),
+                "upstream_base_url": str(self.upstream_base_url) if self.upstream_base_url else None,
+                "bottlepos_url": str(self.bottlepos_url) if self.bottlepos_url else None,
                 "upstream_token_url": str(self.upstream_token_url) if self.upstream_token_url else None,
             }
             for name, url in urls.items():

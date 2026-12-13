@@ -17,16 +17,37 @@ from starlette.responses import JSONResponse, Response
 
 from spotmcp import __version__
 from spotmcp.auth import JWKSCache, JWTTokenVerifier
+from spotmcp.bottlepos import BottlePOSClient
+from spotmcp.bottlepos_tools import register_bottlepos_tools
 from spotmcp.config import Settings
 from spotmcp.logging_config import quiet_transport_loggers
 from spotmcp.ratelimit import RateLimiter, RateLimitMiddleware
 from spotmcp.tools import register_tools
 from spotmcp.upstream import UpstreamClient
 
-INSTRUCTIONS = (
-    "SpotMCP exposes read-only access to saved queries on an internal host. Use list_saved_queries to "
-    "discover queries, get_saved_query to inspect parameters, and run_saved_query to execute one."
+SAVED_QUERY_INSTRUCTIONS = (
+    "Saved queries: use list_saved_queries to discover queries, get_saved_query to inspect parameters, and "
+    "run_saved_query to execute one."
 )
+BOTTLEPOS_INSTRUCTIONS = (
+    "BottlePOS (Spot Spirits point of sale): search_inventory and get_item look up items, prices, cost, "
+    "margin and stock; get_sales_report totals item sales for a date range; list_discounts shows promotions."
+)
+BOTTLEPOS_WRITE_INSTRUCTIONS = (
+    "create_discount, delete_discount, set_inventory_count and set_unit_price change live store data "
+    "immediately; identify items by code (SKU/UPC) and check the returned before/after values."
+)
+
+
+def instructions(settings: Settings) -> str:
+    parts = []
+    if settings.bottlepos_url:
+        parts.append(BOTTLEPOS_INSTRUCTIONS)
+        if settings.bottlepos_write_tools:
+            parts.append(BOTTLEPOS_WRITE_INSTRUCTIONS)
+    if settings.upstream_base_url:
+        parts.append(SAVED_QUERY_INSTRUCTIONS)
+    return " ".join(parts)
 
 
 def _check_middleware_order(app: Starlette) -> None:
@@ -49,6 +70,7 @@ def create_app(
     *,
     upstream_http: httpx.AsyncClient | None = None,
     idp_http: httpx.AsyncClient | None = None,
+    bottlepos_http: httpx.AsyncClient | None = None,
     limiter: RateLimiter | None = None,
 ) -> Starlette:
     quiet_transport_loggers()
@@ -69,13 +91,14 @@ def create_app(
         client_id_claims=settings.oauth_client_id_claims,
         leeway_seconds=settings.oauth_leeway_seconds,
     )
-    upstream = UpstreamClient(settings, http=upstream_http)
+    upstream = UpstreamClient(settings, http=upstream_http) if settings.upstream_base_url else None
+    pos = BottlePOSClient(settings, http=bottlepos_http) if settings.bottlepos_url else None
 
     server: MCPServer = MCPServer(
         name=settings.server_name,
         title=settings.server_title,
         version=__version__,
-        instructions=INSTRUCTIONS,
+        instructions=instructions(settings),
         token_verifier=verifier,
         auth=AuthSettings(
             issuer_url=settings.oauth_issuer,  # type: ignore[arg-type]
@@ -86,7 +109,10 @@ def create_app(
         ),
         log_level=settings.log_level.upper(),  # type: ignore[arg-type]
     )
-    register_tools(server, settings, upstream)
+    if upstream is not None:
+        register_tools(server, settings, upstream)
+    if pos is not None:
+        register_bottlepos_tools(server, settings, pos)
 
     @server.custom_route("/healthz", methods=["GET"], include_in_schema=False)  # type: ignore[untyped-decorator]
     async def healthz(_: Request) -> Response:
@@ -135,7 +161,10 @@ def create_app(
             async with sdk_lifespan(a):
                 yield
         finally:
-            await upstream.aclose()
+            if upstream is not None:
+                await upstream.aclose()
+            if pos is not None:
+                await pos.aclose()
             if idp_http is None:
                 await idp_client.aclose()
 
